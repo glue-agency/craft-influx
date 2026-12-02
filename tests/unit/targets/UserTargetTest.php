@@ -4,8 +4,10 @@ namespace GlueAgency\Influx\Tests\unit\targets;
 
 use Codeception\Test\Unit;
 use craft\elements\User;
-use GlueAgency\Influx\models\FieldMapping;
+use craft\models\UserGroup;
 use GlueAgency\Influx\models\Link;
+use GlueAgency\Influx\schema\MappableField;
+use GlueAgency\Influx\schema\MappingSlots;
 use GlueAgency\Influx\services\AssetUploadService;
 use GlueAgency\Influx\sync\item\RemoteItem;
 use GlueAgency\Influx\sync\SyncContext;
@@ -17,10 +19,10 @@ use GlueAgency\Influx\Tests\unit\Support\FakeLink;
  * itself because no element save can carry them.
  *
  * The reconciliation itself mostly calls the Users service, which needs a booted
- * Craft — so what's pinned here is the DECIDING: which handles are claimed, when
- * a photo is worth re-downloading, and which activation policy applies to whom.
- * The service calls are behind `protected` methods a subclass records instead of
- * performing.
+ * Craft — so what's pinned here is the DECIDING: which handles are claimed, which
+ * groups a user ends up in, when a photo is worth re-downloading, and which
+ * activation policy applies to whom. The service calls are behind `protected`
+ * methods a subclass records instead of performing.
  */
 class UserTargetTest extends Unit
 {
@@ -184,6 +186,161 @@ class UserTargetTest extends Unit
         $this->assertSame([false], $target->suspensions);
     }
 
+    // -- groups ---------------------------------------------------------------
+
+    public function testTheGroupsRowTakesASourceNodeAndDefaultGroups(): void
+    {
+        $groups = null;
+
+        foreach ($this->target()->natives() as $field) {
+            if ($field->handle === 'groups') {
+                $groups = $field;
+            }
+        }
+
+        $this->assertNotNull($groups);
+
+        $mapping = $groups->toArray()['mapping'];
+        $this->assertSame(['source', 'default', 'extra'], array_keys($mapping));
+        $this->assertSame('multiSelect', $mapping['default'][0]['type']);
+        $this->assertSame(
+            [['value' => 'members', 'label' => 'Members'], ['value' => 'staff', 'label' => 'Staff'], ['value' => 'alumni', 'label' => 'Alumni']],
+            $mapping['default'][0]['options'],
+        );
+
+        // So the save keeps the node, the default and the flags, and drops a
+        // toggle per group, which the row no longer has.
+        $this->assertSame(
+            ['node' => 'user_groups', 'default' => ['staff'], 'options' => ['groupsUpdate' => true]],
+            MappingSlots::prune(
+                ['node' => 'user_groups', 'default' => ['staff'], 'options' => ['staff' => true, 'groupsUpdate' => true]],
+                $groups->getMapping(),
+            ),
+        );
+    }
+
+    public function testANewUserGetsTheGroupsTheFeedNames(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(), $this->user(), new RemoteItem(['groups' => ['members', 'staff']]), isNew: true);
+
+        $this->assertSame([[1, 2]], $target->assignments);
+    }
+
+    public function testAGroupIsMatchedByItsHandleOnly(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(), $this->user(), new RemoteItem(['groups' => [3, 'Staff', 'members']]), isNew: true);
+
+        $this->assertSame([[1]], $target->assignments);
+    }
+
+    public function testASingleValueNamesOneGroup(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(), $this->user(), new RemoteItem(['groups' => 'alumni']), isNew: true);
+
+        $this->assertSame([[3]], $target->assignments);
+    }
+
+    public function testAnExistingUserIsLeftAloneWithoutUpdate(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(), $this->user(groupIds: [3]), new RemoteItem(['groups' => 'members']));
+
+        $this->assertSame([], $target->assignments);
+    }
+
+    public function testTheFeedsGroupsAreAddedToAnExistingUsersOwn(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(['groupsUpdate' => true]), $this->user(groupIds: [3]), new RemoteItem(['groups' => 'members']));
+
+        $this->assertSame([[3, 1]], $target->assignments);
+    }
+
+    public function testRemoveMakesTheFeedsGroupsAuthoritative(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(['groupsUpdate' => true, 'groupsRemove' => true]), $this->user(groupIds: [3]), new RemoteItem(['groups' => 'members']));
+
+        $this->assertSame([[1]], $target->assignments);
+    }
+
+    public function testTheDefaultAppliesWhenTheNodeNamesNone(): void
+    {
+        $context = $this->groupsContext(['groupsUpdate' => true, 'groupsRemove' => true], default: ['staff']);
+
+        $target = $this->target();
+        $target->reconcile($context, $this->user(groupIds: [3]), new RemoteItem(['groups' => '']));
+        $this->assertSame([[2]], $target->assignments);
+
+        // A node that names groups wins: the default doesn't add to them.
+        $target = $this->target();
+        $target->reconcile($context, $this->user(groupIds: [3]), new RemoteItem(['groups' => 'members']));
+        $this->assertSame([[1]], $target->assignments);
+    }
+
+    public function testTheDefaultAloneAppliesToEveryUser(): void
+    {
+        $context = $this->context(mappings: ['groups' => ['useDefault' => true, 'default' => ['staff', 'members']]]);
+
+        $target = $this->target();
+        $target->reconcile($context, $this->user(), new RemoteItem([]), isNew: true);
+        $this->assertSame([[2, 1]], $target->assignments);
+    }
+
+    public function testAnAbsentNodeLeavesTheGroupsAlone(): void
+    {
+        // The rule every field follows: a node the item doesn't carry isn't the
+        // feed saying anything, so the default doesn't apply on this item either.
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(['groupsUpdate' => true], default: ['staff']), $this->user(groupIds: [3]), new RemoteItem(['email' => 'a@example.test']));
+
+        $this->assertSame([], $target->assignments);
+    }
+
+    public function testAnEmptyValueNeverStripsAUsersGroups(): void
+    {
+        foreach (['', null, []] as $empty) {
+            $target = $this->target();
+            $target->reconcile($this->groupsContext(['groupsUpdate' => true, 'groupsRemove' => true]), $this->user(groupIds: [3]), new RemoteItem(['groups' => $empty]));
+            $this->assertSame([], $target->assignments);
+        }
+    }
+
+    public function testAValueNamingNoGroupNeverStripsAUsersGroups(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(['groupsUpdate' => true, 'groupsRemove' => true]), $this->user(groupIds: [3]), new RemoteItem(['groups' => ['Ghosts']]));
+
+        $this->assertSame([], $target->assignments);
+    }
+
+    public function testAPartlyMatchedValueIsStillAuthoritative(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(['groupsUpdate' => true, 'groupsRemove' => true]), $this->user(groupIds: [3]), new RemoteItem(['groups' => ['members', 'Ghosts']]));
+
+        $this->assertSame([[1]], $target->assignments);
+    }
+
+    public function testARowWithoutNodeOrDefaultDoesNothing(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->context(mappings: ['groups' => ['options' => ['groupsUpdate' => true, 'groupsRemove' => true]]]), $this->user(groupIds: [3]), new RemoteItem([]));
+
+        $this->assertSame([], $target->assignments);
+    }
+
+    public function testAnUnchangedMembershipIsNotRewritten(): void
+    {
+        $target = $this->target();
+        $target->reconcile($this->groupsContext(['groupsUpdate' => true, 'groupsRemove' => true]), $this->user(groupIds: [2, 1]), new RemoteItem(['groups' => ['staff', 'members']]));
+
+        $this->assertSame([], $target->assignments);
+    }
+
     // -- fixtures -------------------------------------------------------------
 
     protected function link(array $mappings = []): Link
@@ -207,23 +364,48 @@ class UserTargetTest extends Unit
         );
     }
 
+    /**
+     * A run whose link maps the user's groups from the `groups` node.
+     *
+     * @param list<string>|null $default
+     */
+    protected function groupsContext(array $options = [], ?array $default = null): SyncContext
+    {
+        return $this->context(mappings: ['groups' => array_filter(['node' => 'groups', 'default' => $default, 'options' => $options])]);
+    }
+
     protected function activationContext(string $policy): SyncContext
     {
         return $this->context(mappings: ['activation' => ['options' => ['activation' => $policy]]]);
     }
 
+    /** @param list<int> $groupIds */
     protected function user(
         ?string $photoFilename = null,
         bool $pending = false,
         bool $suspended = false,
         bool $active = false,
+        array $groupIds = [],
     ): User {
         $user = new class() extends User {
             public ?string $photoFilenameStub = null;
 
+            /** @var list<int> */
+            public array $groupIdsStub = [];
+
             public function __construct()
             {
                 // Skip User::init()'s Craft dependencies.
+            }
+
+            public function getGroups(): array
+            {
+                return array_map(static function(int $id): UserGroup {
+                    $group = new UserGroup();
+                    $group->id = $id;
+
+                    return $group;
+                }, $this->groupIdsStub);
             }
 
             public function getPhoto(): ?\craft\elements\Asset
@@ -249,18 +431,22 @@ class UserTargetTest extends Unit
         $user->pending = $pending;
         $user->suspended = $suspended;
         $user->active = $active;
+        $user->groupIdsStub = $groupIds;
 
         return $user;
     }
 
     /**
-     * A target recording what it would have asked the Users service to do, over a
-     * stub download service. `reconcile()` is a public shim onto `afterCommit()`
-     * so the cases read as one call.
+     * A target recording what it would have asked the Users service to do, over
+     * three user groups and a stub download service. `reconcile()` is a public
+     * shim onto `afterCommit()` so the cases read as one call.
      */
     protected function target(): object
     {
         return new class() extends UserTarget {
+            /** @var list<list<int>> */
+            public array $assignments = [];
+
             public int $downloads = 0;
 
             /** @var list<string> */
@@ -280,10 +466,30 @@ class UserTargetTest extends Unit
                 $this->afterCommit($context, $user, $item, $isNew);
             }
 
-            // Groups need the run memo and the UserGroups service; the other three
-            // are what this spec is about.
-            protected function reconcileGroups(SyncContext $context, User $user, ?FieldMapping $mapping, bool $isNew): void
+            /** @return list<MappableField> */
+            public function natives(): array
             {
+                return $this->nativeFieldDefinitions()->toArray();
+            }
+
+            protected function userGroups(): array
+            {
+                $groups = [];
+
+                foreach ([1 => ['members', 'Members'], 2 => ['staff', 'Staff'], 3 => ['alumni', 'Alumni']] as $id => [$handle, $name]) {
+                    $group = new UserGroup();
+                    $group->id = $id;
+                    $group->handle = $handle;
+                    $group->name = $name;
+                    $groups[] = $group;
+                }
+
+                return $groups;
+            }
+
+            protected function assignGroups(User $user, array $groupIds): void
+            {
+                $this->assignments[] = $groupIds;
             }
 
             protected function savePhoto(User $user, string $tempPath, string $filename): void

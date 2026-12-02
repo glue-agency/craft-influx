@@ -181,12 +181,19 @@ class FeedMeConverter
 
     protected const SEO_SETTINGS_FIELD_CLASS = 'nystudio107\seomatic\fields\SeoSettings';
 
+    protected const CALENDAR_EVENTS_FIELD_CLASS = 'Solspace\Calendar\FieldTypes\EventFieldType';
+
+    protected const USER_ELEMENT_TYPE = 'craft\elements\User';
+
     /**
      * Warnings collected while converting the current feed.
      *
      * @var string[]
      */
     protected array $warnings = [];
+
+    /** Element type of the feed being converted. */
+    protected string $elementType = '';
 
     /**
      * Convert one `feedme_feeds` row. JSON columns (`elementGroup`,
@@ -201,6 +208,7 @@ class FeedMeConverter
         $link->name = (string) ($feed['name'] ?? '');
         $link->handle = $this->deriveHandle($feed);
         $link->elementType = ltrim((string) ($feed['elementType'] ?? ''), '\\');
+        $this->elementType = $link->elementType;
         $link->backup = ! empty($feed['backup']);
 
         $this->convertFeedType($feed);
@@ -452,6 +460,16 @@ class FeedMeConverter
                     continue;
                 }
                 $handle = self::NATIVE_HANDLE_MAP[$handle] ?? $handle;
+
+                if ($handle === 'groups' && $this->elementType === self::USER_ELEMENT_TYPE) {
+                    $mapping = $this->convertUserGroupsMapping($info);
+
+                    if ($mapping !== null) {
+                        $mappings[$handle] = $mapping;
+                    }
+
+                    continue;
+                }
             }
 
             if (is_array($info['blocks'] ?? null)) {
@@ -819,6 +837,11 @@ class FeedMeConverter
         $options = is_array($info['options'] ?? null) ? $this->cleanOptions($info['options']) : [];
         $default = $this->translateBooleanNativeDefault($handle, $info, $default);
 
+        // Feed Me's Calendar Events field falls back to `title`, Influx's relations to `id`.
+        if ($fieldClass === self::CALENDAR_EVENTS_FIELD_CLASS) {
+            $options += ['match' => 'title'];
+        }
+
         $this->warnBooleanCoercion($handle, $info);
 
         if (ltrim((string) ($info['field'] ?? ''), '\\') === 'craft\fields\Assets') {
@@ -837,6 +860,81 @@ class FeedMeConverter
             options: $options,
             fields: is_array($info['fields'] ?? null) ? $this->convertMappings($info['fields'], false) : [],
         );
+    }
+
+    /**
+     * Feed Me's User Groups row onto the groups row: the node, the default group
+     * ids as the row's default groups by handle (both apply them when the feed
+     * names none), and `removeFromExisting` as `groupsRemove`. Feed Me assigns
+     * groups on every save it makes, so `groupsUpdate` is always on.
+     *
+     * Feed Me matched the feed's groups by id, handle or name; Influx matches
+     * them by handle only, so a row with a node warns.
+     */
+    protected function convertUserGroupsMapping(array $info): ?FieldMapping
+    {
+        $node = $info['node'] ?? null;
+        $node = is_string($node) && $node !== '' ? $node : null;
+
+        if ($node === null || $node === self::NODE_NO_IMPORT) {
+            return null;
+        }
+
+        $useDefault = $node === self::NODE_USE_DEFAULT;
+        $default = [];
+
+        foreach ($this->defaultGroupIds($info['default'] ?? null) as $id) {
+            $handle = $this->userGroupHandleById($id);
+
+            if ($handle === null) {
+                $this->warn("User group id {$id} no longer exists; it was dropped from the groups row's defaults.");
+
+                continue;
+            }
+
+            $default[] = $handle;
+        }
+
+        if ($useDefault && empty($default)) {
+            return null;
+        }
+
+        if (! $useDefault) {
+            $this->warn('Influx matches the feed\'s user groups by handle only, where Feed Me also took ids and names.');
+        }
+
+        $options = ['groupsUpdate' => true];
+
+        if (! empty($info['options']['removeFromExisting'])) {
+            $options['groupsRemove'] = true;
+        }
+
+        return FieldMapping::make(
+            'groups',
+            node: $useDefault ? null : $this->nodeToDotPath($node),
+            default: empty($default) ? null : $default,
+            useDefault: $useDefault,
+            options: $options,
+        );
+    }
+
+    /**
+     * Feed Me stores the groups default as a checkbox group's id list, or `''`.
+     *
+     * @return list<int>
+     */
+    protected function defaultGroupIds(mixed $default): array
+    {
+        $values = is_array($default) ? $default : [$default];
+        $ids = [];
+
+        foreach ($values as $value) {
+            if (is_numeric($value) && (int) $value > 0) {
+                $ids[] = (int) $value;
+            }
+        }
+
+        return array_values(array_unique($ids));
     }
 
     /**
@@ -1299,5 +1397,10 @@ class FeedMeConverter
     protected function fieldExistsByHandle(string $handle): bool
     {
         return Craft::$app->getFields()->getFieldByHandle($handle) !== null;
+    }
+
+    protected function userGroupHandleById(int $id): ?string
+    {
+        return Craft::$app->getUserGroups()->getGroupById($id)?->handle;
     }
 }

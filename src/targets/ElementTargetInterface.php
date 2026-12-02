@@ -323,9 +323,9 @@ interface ElementTargetInterface
      * tells the sync engine to skip its generic native/custom dispatch — the
      * target handles this attribute itself.
      *
-     * Example: User's `groups` is config-only (its value lives in the mapping's
-     * extras) and an element save doesn't persist group membership, so the engine
-     * must not try to assign it; {@see afterCommit()} reconciles it instead.
+     * Example: an element save doesn't persist a user's group membership, so the
+     * engine must not try to assign User's `groups`; {@see afterCommit()}
+     * reconciles it instead.
      */
     public function ownsAttribute(Link $link, string $handle): bool;
 

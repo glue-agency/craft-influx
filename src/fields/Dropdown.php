@@ -5,6 +5,7 @@ namespace GlueAgency\Influx\fields;
 use Craft;
 use craft\base\FieldInterface as CraftFieldInterface;
 use craft\fields\BaseOptionsField;
+use GlueAgency\Influx\exceptions\IgnoredValueException;
 use GlueAgency\Influx\schema\MappingSchema;
 use GlueAgency\Influx\schema\MappingSchemaBuilder;
 use GlueAgency\Influx\sync\FieldContext;
@@ -23,10 +24,13 @@ use GlueAgency\Influx\sync\FieldContext;
  *     each is translated to its option's stored value via a trimmed,
  *     case-insensitive lookup over the field's configured options.
  *
- * Unmatched values pass through unchanged either way — validating that the
- * result is part of the configured option set is Craft's job, not the
- * strategy's. Multi-value fields (Checkboxes, MultiSelect) receive arrays;
- * each element is translated individually.
+ * A value none of the field's options carries is ignored rather than written,
+ * as Feed Me ignored it: Craft refuses it on save, which would cost the item
+ * every other field. The field keeps what it had, or on a multi-value field
+ * (Checkboxes, MultiSelect) gets the values that do match, and the item's log
+ * row names what was left out ({@see IgnoredValueException}). A field that
+ * allows custom options takes every value, as Craft does. Multi-value fields
+ * receive arrays; each element is translated individually.
  */
 class Dropdown extends Field
 {
@@ -107,19 +111,89 @@ class Dropdown extends Field
         }
 
         if ((string) $context->mapping->option('match', 'value') !== 'label') {
-            return $raw;
+            return $this->withoutUnknownOptions($context, $raw);
         }
 
         $labelToValue = $this->labelToValueMap($context);
 
         if (is_array($raw)) {
-            return array_map(
+            return $this->withoutUnknownOptions($context, array_map(
                 fn(mixed $value): mixed => $this->translateLabel($value, $labelToValue),
                 $raw,
-            );
+            ));
         }
 
-        return $this->translateLabel($raw, $labelToValue);
+        return $this->withoutUnknownOptions($context, $this->translateLabel($raw, $labelToValue));
+    }
+
+    /**
+     * The value, with what none of the field's options carries ignored: the same
+     * test Craft's validation applies (`OptionData::$valid`, a strict match on the
+     * stored option value), so what passes here is what Craft accepts.
+     *
+     * @throws IgnoredValueException when a value matches no option
+     */
+    protected function withoutUnknownOptions(FieldContext $context, mixed $value): mixed
+    {
+        $known = $this->optionValues($context);
+
+        if ($known === null) {
+            return $value;
+        }
+
+        $values = is_array($value) ? $value : [$value];
+        $unknown = [];
+        $remaining = [];
+
+        foreach ($values as $entry) {
+            if (is_scalar($entry) && ! in_array((string) $entry, $known, true)) {
+                $unknown[] = (string) $entry;
+
+                continue;
+            }
+
+            $remaining[] = $entry;
+        }
+
+        if (empty($unknown)) {
+            return $value;
+        }
+
+        $names = "'" . implode("', '", $unknown) . "'";
+
+        if (! is_array($value) || empty($remaining)) {
+            $verb = count($unknown) === 1 ? 'is' : 'are';
+
+            throw new IgnoredValueException("{$names} {$verb} not one of the field's options, so the field keeps its value.");
+        }
+
+        throw new IgnoredValueException("{$names} left out: not one of the field's options.", $remaining);
+    }
+
+    /**
+     * The stored values of the field's options, or null when the field takes any
+     * value — one that allows custom options, or no option field at all.
+     * Extracted so the no-boot tests can spec it without a real BaseOptionsField.
+     *
+     * @return list<string>|null
+     */
+    protected function optionValues(FieldContext $context): ?array
+    {
+        $field = $context->craftField;
+
+        if (! $field instanceof BaseOptionsField || $field->customOptions) {
+            return null;
+        }
+
+        $values = [];
+
+        foreach ($field->options ?? [] as $option) {
+            if (is_array($option) && isset($option['value']) && ! isset($option['optgroup'])) {
+                $values[] = (string) $option['value'];
+            }
+        }
+
+        return $values;
     }
 
     /**

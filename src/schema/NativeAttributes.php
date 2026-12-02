@@ -21,6 +21,10 @@ use GlueAgency\Influx\helpers\Compat;
  * but nothing this apparatus writes: a global set is matched by its handle, which
  * is project config and never a mapping's business.
  *
+ * A third-party element type's list belongs here on the same terms, as long as
+ * the method names none of its classes: the plugin may be absent, and no core
+ * class may be the one that reaches for it.
+ *
  * Two shapes, because the two vocabularies genuinely differ:
  *
  *   - `…Matchable()` → `[{value, label}]`, the option list of a select. Labels
@@ -307,6 +311,53 @@ class NativeAttributes
         return [
             ['handle' => 'title', 'label' => Craft::t('app', 'Title')],
         ];
+    }
+
+    /**
+     * Solspace Calendar event identifiers, for the two surfaces that resolve
+     * events: an Event relation field's "Match by"
+     * ({@see \GlueAgency\Influx\integrations\solspace\calendar\EventField}) and an
+     * event link's match key ({@see \GlueAgency\Influx\integrations\solspace\calendar\EventTarget}).
+     * The calendar settings that gate them are read by those callers.
+     *
+     * `title` only where a calendar shows a Title field: otherwise the title is a
+     * `titleFormat` render Calendar recomputes on every save. No `uri`: a
+     * calendar's URI format is opt-in per site and empty by default, so the column
+     * is null on the common install and the option would match nothing.
+     *
+     * @return list<array{value: string, label: string}>
+     */
+    public static function eventMatchable(bool $showsTitle = true): array
+    {
+        $options = [['value' => 'id', 'label' => Craft::t('influx', 'ID (id)')]];
+
+        if ($showsTitle) {
+            $options[] = ['value' => 'title', 'label' => static::labelWithHandle(Craft::t('app', 'Title'), 'title')];
+        }
+
+        $options[] = ['value' => 'slug', 'label' => static::labelWithHandle(Craft::t('app', 'Slug'), 'slug')];
+
+        return $options;
+    }
+
+    /**
+     * Event attributes a relation's sub-field card can write. The dates, the
+     * all-day flag and the author need the coercion the event target applies,
+     * which a plain setter doesn't, so they stay with an event link.
+     *
+     * @return list<array{handle: string, label: string}>
+     */
+    public static function eventWritable(bool $showsTitle = true): array
+    {
+        $rows = [];
+
+        if ($showsTitle) {
+            $rows[] = ['handle' => 'title', 'label' => Craft::t('app', 'Title')];
+        }
+
+        $rows[] = ['handle' => 'slug', 'label' => Craft::t('app', 'Slug')];
+
+        return $rows;
     }
 
     /**

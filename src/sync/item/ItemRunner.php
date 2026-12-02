@@ -122,7 +122,7 @@ class ItemRunner
             $result->action,
             $result->element?->id,
             MatchValue::forLog($result->matchValue),
-            $result->message,
+            $result->logMessage(),
             $item->raw(),
             $result->mappingErrors(),
             $result->changedFieldHandles(),

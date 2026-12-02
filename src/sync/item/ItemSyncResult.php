@@ -53,6 +53,24 @@ class ItemSyncResult
     }
 
     /**
+     * The item's log message: why it failed or was skipped, followed by the
+     * notices of the rows whose value was ignored, each under its handle. Null
+     * when there is neither.
+     */
+    public function logMessage(): ?string
+    {
+        $parts = $this->message !== null && $this->message !== '' ? [$this->message] : [];
+
+        foreach ($this->mappingResults as $result) {
+            if ($result->notice !== null) {
+                $parts[] = "{$result->handle}: {$result->notice}";
+            }
+        }
+
+        return empty($parts) ? null : implode(' ', $parts);
+    }
+
+    /**
      * Per-mapping errors captured by the applier, keyed by mapping handle.
      * Empty when every mapping parsed cleanly.
      *

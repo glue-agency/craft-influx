@@ -347,10 +347,10 @@ class MappingSchemaBuilder extends SchemaBuilder
      *           'extras' => fn (MappingSchemaBuilder $b) => $b->matchBy([...])]))
      *
      * A native that renders neither cell — its value comes from the extras, like
-     * a user's group toggles — says so with `cells`, whose keys are the region
+     * a user's activation policy — says so with `cells`, whose keys are the region
      * names {@see MappingSchema} documents:
      *
-     *   ->text(['handle' => 'groups', 'name' => 'Groups',
+     *   ->text(['handle' => 'activation', 'name' => 'Activation',
      *       'cells' => ['source' => false, 'default' => false], 'extras' => ...])
      *
      * A native the element type hides is left out by not declaring it — see

@@ -60,6 +60,13 @@ class MappingResult
     public ?string $error = null;
 
     /**
+     * Why the feed's value was left out rather than written, when a strategy
+     * ignored it ({@see \GlueAgency\Influx\exceptions\IgnoredValueException}).
+     * Not an error: the item saves, and the note goes on its log row.
+     */
+    public ?string $notice = null;
+
+    /**
      * Per-child drill-down entries for a mapping that nests elements (Matrix
      * blocks, related elements written through sub-mappings). Null = this
      * mapping nests nothing.
@@ -90,6 +97,7 @@ class MappingResult
         ?string $error = null,
         ?array $children = null,
         ?string $childrenType = null,
+        ?string $notice = null,
     ) {
         $this->handle = $handle;
         $this->node = $node;
@@ -105,5 +113,6 @@ class MappingResult
         $this->error = $error;
         $this->children = $children;
         $this->childrenType = $childrenType;
+        $this->notice = $notice;
     }
 }

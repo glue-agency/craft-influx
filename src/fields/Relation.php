@@ -6,6 +6,7 @@ use Craft;
 use craft\base\ElementInterface;
 use craft\base\FieldInterface as CraftFieldInterface;
 use craft\elements\db\ElementQueryInterface;
+use craft\errors\SiteNotFoundException;
 use craft\fields\BaseRelationField;
 use craft\helpers\Db;
 use craft\models\FieldLayout;
@@ -124,7 +125,7 @@ abstract class Relation extends RelationalField
                 $subFields = $this->subFieldRows($field);
 
                 $b->matchBy(['options' => $this->matchOptions($field)])
-                    ->createWhenMissing()
+                    ->when($this->supportsCreating(), fn(MappingSchemaBuilder $builder) => $builder->createWhenMissing())
                     ->when($subFields, fn(MappingSchemaBuilder $builder) => $builder->elementSubFields([
                         'label'     => Craft::t('influx', 'Sub-fields'),
                         'subFields' => $subFields,
@@ -240,7 +241,7 @@ abstract class Relation extends RelationalField
             $element = $this->lookup($context, $match, $value);
             $created = false;
 
-            if (! $element && ! $fromDefault && ! $context->dryRun && $this->shouldCreate($context)) {
+            if (! $element && ! $fromDefault && ! $context->dryRun && $this->supportsCreating() && $this->shouldCreate($context)) {
                 $element = $this->createMissing($context, $value);
                 $created = $element !== null;
 
@@ -297,6 +298,16 @@ abstract class Relation extends RelationalField
         return $site !== '' ? "{$scope}:{$site}" : $scope;
     }
 
+    /**
+     * Whether this flavour can create a missing element at all. One that can't
+     * offers no "Create when not found" toggle, and a `create` option stored
+     * before that is never acted on.
+     */
+    protected function supportsCreating(): bool
+    {
+        return true;
+    }
+
     protected function shouldCreate(FieldContext $context): bool
     {
         return ! empty($context->mapping->option('create'));
@@ -326,13 +337,33 @@ abstract class Relation extends RelationalField
 
     /**
      * Look up an element by the configured match strategy. Returns the first
-     * hit (relation fields are unordered by default).
-     *
-     * A site-scoped lookup matches within the SYNCED element's site: localized
-     * fields are per-site, so Craft's ambient "current site" would mis-match or
-     * miss entirely.
+     * hit (relation fields are unordered by default), trying the sites
+     * {@see lookupSites()} lists in order — never Craft's ambient "current site",
+     * which would mis-match or miss entirely.
      */
     protected function findOne(FieldContext $context, string $match, mixed $value): ?ElementInterface
+    {
+        foreach ($this->lookupSites($context) as $siteId) {
+            $query = $this->lookupQuery($context, $match, $value);
+
+            if ($siteId !== null) {
+                $query->siteId($siteId);
+            }
+
+            $element = $query->one();
+
+            if ($element !== null) {
+                return $element;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * One lookup's query, before its site is set: the match, the field's sources.
+     */
+    protected function lookupQuery(FieldContext $context, string $match, mixed $value): ElementQueryInterface
     {
         $class = $this->elementType();
         /** @var ElementQueryInterface $query */
@@ -345,18 +376,68 @@ abstract class Relation extends RelationalField
             default => $query->$match($value),
         };
 
-        if ($this->scopesBySite()) {
-            $siteId = $context->element->siteId ?? null;
-            $query->siteId($siteId ?: '*');
-
-            if (! $siteId) {
-                $query->unique();
-            }
-        }
-
         $this->scopeBySources($context, $query);
 
-        return $query->one();
+        return $query;
+    }
+
+    /**
+     * The sites a lookup tries, in order, following the Craft field's own relation
+     * settings as `BaseRelationField::targetSiteId()` does: the site it names under
+     * "Relate … from a specific site", or else the synced element's site when the
+     * field manages relations per site. A field that doesn't keeps one relation for
+     * every site, which the field reads across all of them preferring the
+     * element's; looking only in the element's site would find nothing on a site
+     * the related element doesn't exist on, and that site's pass would clear the
+     * relation for every site. So it tries the element's site and then any site —
+     * two queries rather than `site('*')->unique()->preferSites()`, which
+     * Calendar's event query answers with nothing from `one()`.
+     *
+     * Null means no site constraint at all (a relation whose elements have none).
+     *
+     * @return list<int|string|null>
+     */
+    protected function lookupSites(FieldContext $context): array
+    {
+        if (! $this->scopesBySite()) {
+            return [null];
+        }
+
+        $field = $context->craftField;
+        $siteId = $context->element->siteId ?? null;
+        $targetSiteId = $this->targetSiteId($field);
+
+        if ($targetSiteId !== null) {
+            return [$targetSiteId];
+        }
+
+        if (! $siteId) {
+            return ['*'];
+        }
+
+        if (! $field instanceof BaseRelationField || $field->localizeRelations) {
+            return [$siteId];
+        }
+
+        return [$siteId, '*'];
+    }
+
+    /**
+     * The id of the site a relation field names under "Relate … from a specific
+     * site", or null when it names none, the site is gone, or the install has one
+     * site, where Craft ignores the setting too.
+     */
+    protected function targetSiteId(?CraftFieldInterface $field): ?int
+    {
+        if (! $field instanceof BaseRelationField || ! $field->targetSiteId || ! Craft::$app->getIsMultiSite()) {
+            return null;
+        }
+
+        try {
+            return Craft::$app->getSites()->getSiteByUid($field->targetSiteId)->id;
+        } catch (SiteNotFoundException) {
+            return null;
+        }
     }
 
     /**

@@ -4,6 +4,7 @@ namespace GlueAgency\Influx\sync\item;
 
 use Closure;
 use craft\base\ElementInterface;
+use GlueAgency\Influx\exceptions\IgnoredValueException;
 use GlueAgency\Influx\exceptions\MappingValueException;
 use GlueAgency\Influx\fields\RelationalField;
 use GlueAgency\Influx\helpers\Comparable;
@@ -409,6 +410,10 @@ class MappingApplier
      * when both spoke. Children are decoration, so a throwing derivation is
      * swallowed — but a throwing parse/apply still propagates, and its walk's
      * children are dropped with it.
+     *
+     * A value the strategy ignores ({@see IgnoredValueException}) is the one
+     * throw caught here, at every depth: what is left of it is written, or with
+     * nothing left the field is left as it is, and the row carries the notice.
      */
     protected function mapCustomField(FieldContext $context): MappingResult
     {
@@ -431,17 +436,27 @@ class MappingApplier
 
         $context->childCollector?->open();
         $hookChildren = null;
+        $notice = null;
+        $rowChanged = false;
 
         try {
-            $value = $strategy->parse($context);
-            $rowChanged = $strategy->hasChanged($context, $value);
-
-            $strategy->apply($context, $value);
-
             try {
-                $hookChildren = $strategy->collectChildren($context, $value, $currentValue);
-            } catch (Throwable) {
-                // Children are decoration — a throwing derivation must not fail the row.
+                $value = $strategy->parse($context);
+            } catch (IgnoredValueException $e) {
+                $notice = $e->getMessage();
+                $value = $e->remaining;
+            }
+
+            if ($notice === null || $value !== null) {
+                $rowChanged = $strategy->hasChanged($context, $value);
+
+                $strategy->apply($context, $value);
+
+                try {
+                    $hookChildren = $strategy->collectChildren($context, $value, $currentValue);
+                } catch (Throwable) {
+                    // Children are decoration — a throwing derivation must not fail the row.
+                }
             }
         } finally {
             $collected = $context->childCollector?->close();
@@ -461,6 +476,7 @@ class MappingApplier
             usedDefault: $context->mapping->usesDefault($context->item),
             children: $children,
             childrenType: $children !== null ? $strategy->childrenKind() : null,
+            notice: $notice,
         );
     }
 

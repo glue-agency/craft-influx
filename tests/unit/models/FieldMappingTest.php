@@ -134,4 +134,43 @@ class FieldMappingTest extends Unit
         $mapping = FieldMapping::fromConfig('summary', ['default' => '', 'useDefault' => true]);
         $this->assertFalse($mapping->usesDefault(new RemoteItem([])));
     }
+
+    public function testResolveTrimsAStringValue(): void
+    {
+        $mapping = FieldMapping::fromConfig('city', ['node' => 'city']);
+        $this->assertSame('Antwerpen', $mapping->resolve(new RemoteItem(['city' => ' Antwerpen '])));
+    }
+
+    public function testResolveTrimsEachStringInAList(): void
+    {
+        $mapping = FieldMapping::fromConfig('groups', ['node' => 'groups']);
+        $this->assertSame(['installers', 7], $mapping->resolve(new RemoteItem(['groups' => ['installers ', 7]])));
+    }
+
+    public function testResolveLeavesAnObjectNodeAsItIs(): void
+    {
+        $mapping = FieldMapping::fromConfig('data', ['node' => 'data']);
+        $this->assertSame(['name' => ' x '], $mapping->resolve(new RemoteItem(['data' => ['name' => ' x ']])));
+    }
+
+    public function testWhitespaceOnlyFallsBackToTheDefault(): void
+    {
+        $mapping = FieldMapping::fromConfig('city', ['node' => 'city', 'default' => 'Gent']);
+        $item = new RemoteItem(['city' => '   ']);
+
+        $this->assertSame('Gent', $mapping->resolve($item));
+        $this->assertTrue($mapping->usesDefault($item));
+    }
+
+    public function testWhitespaceOnlyWithoutADefaultResolvesToNull(): void
+    {
+        $mapping = FieldMapping::fromConfig('city', ['node' => 'city']);
+        $this->assertNull($mapping->resolve(new RemoteItem(['city' => '  '])));
+    }
+
+    public function testRawValueKeepsTheFeedsWhitespace(): void
+    {
+        $mapping = FieldMapping::fromConfig('city', ['node' => 'city']);
+        $this->assertSame(' Antwerpen ', $mapping->rawValue(new RemoteItem(['city' => ' Antwerpen '])));
+    }
 }

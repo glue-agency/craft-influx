@@ -1,8 +1,9 @@
 <?php
 
 /**
- * The three Solspace Calendar classes {@see \GlueAgency\Influx\integrations\solspace\calendar\EventTarget}
- * names, standing in for a package this repo doesn't (and shouldn't) require.
+ * The Solspace Calendar classes {@see \GlueAgency\Influx\integrations\solspace\calendar\EventTarget}
+ * and {@see \GlueAgency\Influx\integrations\solspace\calendar\EventField}
+ * name, standing in for a package this repo doesn't (and shouldn't) require.
  *
  * They live in Calendar's REAL namespaces, because that's the whole point: the
  * target reaches for `Solspace\Calendar\Elements\Event` by name — `is_a()`,
@@ -113,6 +114,53 @@ namespace Solspace\Calendar\Elements {
         public function getAuthorId(): ?int
         {
             return $this->authorId === null ? null : (int) $this->authorId;
+        }
+    }
+}
+
+namespace Solspace\Calendar\Elements\Db {
+    /**
+     * The event query, as the two setters the field strategy's lookup scoping
+     * calls, recording what they were given. Built without its parent's
+     * constructor, which reads Calendar's settings service.
+     */
+    class EventQuery extends \craft\elements\db\ElementQuery
+    {
+        public ?bool $loadOccurrences = null;
+
+        /** @var list<int>|null */
+        public ?array $calendarIds = null;
+
+        public function __construct()
+        {
+        }
+
+        public function setLoadOccurrences(bool|int|string $loadOccurrences): self
+        {
+            $this->loadOccurrences = (bool) $loadOccurrences;
+
+            return $this;
+        }
+
+        public function setCalendarId(null|array|int|string $value = null): self
+        {
+            $this->calendarIds = $value === null ? null : array_map('intval', (array) $value);
+
+            return $this;
+        }
+    }
+}
+
+namespace Solspace\Calendar\FieldTypes {
+    /**
+     * The Event relation field. Only its class matters: the strategy is filed
+     * under it, and reads the sources Craft's own `BaseRelationField` declares.
+     */
+    class EventFieldType extends \craft\fields\BaseRelationField
+    {
+        public static function elementType(): string
+        {
+            return \Solspace\Calendar\Elements\Event::class;
         }
     }
 }

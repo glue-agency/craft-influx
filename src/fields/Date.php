@@ -105,10 +105,10 @@ class Date extends Field
      * applies the same mapping option to an element's native dates). An explicit `format`
      * option wins over the auto-detector — feeds that ship ambiguous strings
      * (e.g. `02/03/2024`) need to disambiguate manually — and `timestamp` is a UI
-     * sentinel for Unix seconds, translated to the PHP `U` token here so the Vue
-     * side stays human-readable. The source timezone defaults to UTC, but
-     * `createFromFormat()`'s third argument is only a fallback: a format carrying
-     * its own tz token still wins. A non-scalar value can't be format-parsed, so
+     * sentinel for Unix seconds, translated to the PHP `U` token so the Vue side
+     * stays human-readable ({@see parseFormats()}). The source timezone defaults
+     * to UTC, but `createFromFormat()`'s third argument is only a fallback: a
+     * format carrying its own tz token still wins. A non-scalar value can't be format-parsed, so
      * it goes to the auto-detector, which understands Craft's array date shapes.
      *
      * The auto-detector reads a timezone-less value as SYSTEM time, not UTC: a
@@ -127,13 +127,44 @@ class Date extends Field
         }
 
         if (is_string($format) && $format !== '' && is_scalar($raw)) {
-            $phpFormat = $format === 'timestamp' ? 'U' : $format;
-            $parsed = DateTime::createFromFormat($phpFormat, (string) $raw, new DateTimeZone('UTC'));
+            foreach (self::parseFormats($format) as $phpFormat) {
+                $parsed = DateTime::createFromFormat($phpFormat, (string) $raw, new DateTimeZone('UTC'));
 
-            return $parsed === false ? null : $parsed;
+                if ($parsed !== false) {
+                    return $parsed;
+                }
+            }
+
+            return null;
         }
 
         return DateTimeHelper::toDateTime($raw, true) ?: null;
+    }
+
+    /**
+     * The `createFromFormat()` patterns a format option reads with. `c` and `r`
+     * are output-only letters `createFromFormat()` rejects, so they stand for the
+     * strings PHP writes for them: ISO 8601 with or without fractional seconds
+     * (`2027-09-23T00:00:00.000000Z`, what Laravel and Carbon serialize), and
+     * RFC 2822. A trailing `|` sets what the format doesn't read to zero rather
+     * than the current time, so a date-only format reads midnight instead of the
+     * moment of the sync, which would also count as a change on every run.
+     *
+     * @return list<string>
+     */
+    protected static function parseFormats(string $format): array
+    {
+        $formats = match ($format) {
+            'timestamp' => ['U'],
+            'c'         => ['Y-m-d\\TH:i:sP', 'Y-m-d\\TH:i:s.uP'],
+            'r'         => [DATE_RFC2822],
+            default     => [$format],
+        };
+
+        return array_map(
+            static fn(string $phpFormat): string => str_contains($phpFormat, '!') || str_contains($phpFormat, '|') ? $phpFormat : $phpFormat . '|',
+            $formats,
+        );
     }
 
     /**

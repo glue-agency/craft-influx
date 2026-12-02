@@ -235,7 +235,7 @@ class SchemaBuilderTest extends Unit
     }
 
     /**
-     * The one native that renders no cells — a user's group toggles, whose value IS
+     * A native that renders no cells — a user's activation policy, whose value IS
      * the extras. It says so by dropping the regions, the same way a Matrix does,
      * rather than through a flag of its own.
      */
@@ -243,10 +243,10 @@ class SchemaBuilderTest extends Unit
     {
         [$native] = MappingSchemaBuilder::make()
             ->group('Native', fn(MappingSchemaBuilder $g) => $g->text([
-                'handle' => 'groups',
-                'name'   => 'Groups',
+                'handle' => 'activation',
+                'name'   => 'Activation',
                 'cells'  => ['source' => false, 'default' => false],
-                'extras' => fn(MappingSchemaBuilder $b) => $b->lightswitch(['handle' => 'editors']),
+                'extras' => fn(MappingSchemaBuilder $b) => $b->select(['handle' => 'activation', 'options' => []]),
             ]))
             ->toArray();
 

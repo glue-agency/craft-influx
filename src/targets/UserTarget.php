@@ -50,9 +50,10 @@ use Throwable;
  * {@see ownsAttribute()} claiming their handles so the mapping applier doesn't
  * try to assign them:
  *
- *   - `groups` (a Pro-edition feature) — config-only: a lightswitch per group plus
- *     `update` (also apply to existing users) and `remove` (make the selection
- *     authoritative) toggles, all held in the mapping's extras.
+ *   - `groups` (a Pro-edition feature) — a source node naming each user's groups
+ *     by handle, default groups for when it names none, and the `groupsUpdate`
+ *     (also apply to existing users) and `groupsRemove` (make the groups
+ *     authoritative) flags in the extras.
  *   - `photo` — a remote image URL per item, downloaded through
  *     {@see \GlueAgency\Influx\services\AssetUploadService} and handed to
  *     `saveUserPhoto()`, which needs a user that already has an id.
@@ -81,12 +82,6 @@ class UserTarget extends AbstractElementTarget
      * appearing here.
      */
     protected const OWNED_HANDLES = ['groups', 'photo', 'suspended', 'activation'];
-
-    /**
-     * Reserved extras handles among the `groups` toggles — behaviour flags, never
-     * group selections. {@see reconcileGroups()} reads them as such.
-     */
-    protected const GROUP_FLAGS = ['groupsUpdate', 'groupsRemove'];
 
     public static function elementType(): string
     {
@@ -200,55 +195,42 @@ class UserTarget extends AbstractElementTarget
 
         $mappings = $context->link->getMappingCollection();
 
-        $this->reconcileGroups($context, $element, $mappings->get('groups'), $isNew);
+        $this->reconcileGroups($context, $element, $item, $mappings->get('groups'), $isNew);
         $this->reconcilePhoto($context, $element, $item, $mappings->get('photo'));
         $this->reconcileSuspension($context, $element, $item, $mappings->get('suspended'));
         $this->reconcileActivation($element, $mappings->get('activation'), $isNew);
     }
 
     /**
-     * Group membership from the `groups` mapping's extras.
+     * Group membership: the groups the row's node names for this user, matched by
+     * handle, or the row's default groups when the node names none — the rule
+     * {@see FieldMapping::resolve()} applies to every row, and Feed Me's for groups.
      *
-     * New users are always assigned the selected groups. Existing users are
-     * only touched when `update` is on; `remove` then makes the selection
-     * authoritative (any other group is dropped), otherwise the selected groups
-     * are added to whatever the user already has. Nothing selected is treated as
-     * "not configured" — never a strip-all.
+     * New users always get them; existing users only when `groupsUpdate` is on.
+     * `groupsRemove` makes them authoritative (any other group is dropped),
+     * otherwise they're added to what the user already has.
      *
-     * The selection is read from the extras toggles whose handle matches a real
-     * group; {@see GROUP_FLAGS} are reserved behaviour handles and never count as
-     * group selections. The write is skipped when the resulting membership already
-     * equals the user's current groups, sparing the query and its events.
+     * A mapped node the item doesn't carry leaves the user's groups alone, the
+     * rule every other field follows, and a value that names no existing group
+     * never strips one. The write is skipped when the membership already matches,
+     * sparing the query and its events.
      */
-    protected function reconcileGroups(SyncContext $context, User $user, ?FieldMapping $mapping, bool $isNew): void
+    protected function reconcileGroups(SyncContext $context, User $user, RemoteItem $item, ?FieldMapping $mapping, bool $isNew): void
     {
-        if (! $mapping) {
+        if (! $mapping || ! $mapping->addressedBy($item)) {
             return;
         }
-        $options = $mapping->options;
 
-        $update = ! empty($options['groupsUpdate']);
-        $remove = ! empty($options['groupsRemove']);
+        $update = ! empty($mapping->options['groupsUpdate']);
+        $remove = ! empty($mapping->options['groupsRemove']);
 
         if (! $isNew && ! $update) {
             return;
         }
 
-        $byHandle = $this->groupIdMap($context);
+        $selectedIds = $this->groupIdsFor($user, $mapping->resolve($item), $this->groupIdMap($context));
 
-        $selectedIds = [];
-
-        foreach ($options as $handle => $on) {
-            if (in_array($handle, self::GROUP_FLAGS, true)) {
-                continue;
-            }
-
-            if (! empty($on) && isset($byHandle[$handle])) {
-                $selectedIds[] = $byHandle[$handle];
-            }
-        }
-
-        if (! $selectedIds) {
+        if (empty($selectedIds)) {
             return;
         }
 
@@ -267,7 +249,45 @@ class UserTarget extends AbstractElementTarget
             return;
         }
 
-        Craft::$app->getUsers()->assignUserToGroups($user->id, $targetIds);
+        $this->assignGroups($user, $targetIds);
+    }
+
+    /**
+     * The groups a value names, each by handle. A value naming no group is logged
+     * and skipped.
+     *
+     * @param array<string, int> $byHandle
+     * @return list<int>
+     */
+    protected function groupIdsFor(User $user, mixed $value, array $byHandle): array
+    {
+        $ids = [];
+        $unmatched = [];
+
+        foreach (is_array($value) ? $value : [$value] as $reference) {
+            if (is_bool($reference) || ! is_scalar($reference) || (string) $reference === '') {
+                continue;
+            }
+
+            $handle = (string) $reference;
+
+            if (! isset($byHandle[$handle])) {
+                $unmatched[] = $handle;
+
+                continue;
+            }
+
+            $ids[] = $byHandle[$handle];
+        }
+
+        if (! empty($unmatched)) {
+            Craft::warning(
+                "No user group has the handle '" . implode("', '", $unmatched) . "' for user {$user->id}.",
+                __METHOD__,
+            );
+        }
+
+        return array_values(array_unique($ids));
     }
 
     /**
@@ -446,6 +466,18 @@ class UserTarget extends AbstractElementTarget
         Craft::$app->getUsers()->sendActivationEmail($user);
     }
 
+    /** @param list<int> $groupIds */
+    protected function assignGroups(User $user, array $groupIds): void
+    {
+        Craft::$app->getUsers()->assignUserToGroups($user->id, $groupIds);
+    }
+
+    /** @return list<\craft\models\UserGroup> */
+    protected function userGroups(): array
+    {
+        return Craft::$app->getUserGroups()->getAllGroups();
+    }
+
     /**
      * User-group handle → id map, memoized on the RUN rather than on this
      * target: the registry hands out one shared prototype per process, so a
@@ -458,11 +490,11 @@ class UserTarget extends AbstractElementTarget
      */
     protected function groupIdMap(SyncContext $context): array
     {
-        return $context->memo->remember(self::MEMO_GROUP_IDS, static function(): array {
+        return $context->memo->remember(self::MEMO_GROUP_IDS, function(): array {
             $map = [];
 
-            foreach (Craft::$app->getUserGroups()->getAllGroups() as $group) {
-                $map[$group->handle] = (int) $group->id;
+            foreach ($this->userGroups() as $group) {
+                $map[(string) $group->handle] = (int) $group->id;
             }
 
             return $map;
@@ -476,11 +508,9 @@ class UserTarget extends AbstractElementTarget
      * would fight that); fullName / firstName / lastName are all offered — a
      * feed may carry either the combined name or the split parts. The `groups`
      * field is appended when this install has user groups (a Pro-edition
-     * feature); {@see GROUP_FLAGS} are reserved handles among its extras —
-     * {@see reconcileGroups()} reads them as behaviour flags, never as group
-     * selections.
+     * feature), its default a pick of those groups by handle.
      *
-     * `newPassword`, `photo` and `suspended` are plain source-node rows; only
+     * `newPassword`, `photo`, `suspended` and `groups` take a source node; only
      * `activation` is config-only, since "let this user in" is a policy rather than
      * something a feed says per row.
      */
@@ -552,32 +582,30 @@ class UserTarget extends AbstractElementTarget
                         ]),
                     ]);
 
-                $userGroups = Craft::$app->getUserGroups()->getAllGroups();
+                $userGroups = $this->userGroups();
 
                 if ($userGroups) {
-                    $group->text([
-                        'handle' => 'groups',
-                        'name'   => Craft::t('app', 'Groups'),
-                        // Membership is the toggles below, so there's nothing for a
-                        // feed node or a default to say — neither cell renders.
-                        'cells'  => ['source' => false, 'default' => false],
-                        'extras' => function(MappingSchemaBuilder $builder) use ($userGroups): void {
-                            foreach ($userGroups as $userGroup) {
-                                $builder->lightswitch(['handle' => $userGroup->handle, 'label' => $userGroup->name]);
-                            }
+                    $groupOptions = [];
 
-                            $builder
-                                ->lightswitch([
-                                    'handle'       => 'groupsUpdate',
-                                    'label'        => Craft::t('influx', 'Update existing users'),
-                                    'instructions' => Craft::t('influx', 'Also apply these groups to users that already exist, not just newly-created ones.'),
-                                ])
-                                ->lightswitch([
-                                    'handle'       => 'groupsRemove',
-                                    'label'        => Craft::t('influx', 'Remove other groups'),
-                                    'instructions' => Craft::t('influx', 'Remove any groups a synced user has that aren’t selected above (makes the selection authoritative).'),
-                                ]);
-                        },
+                    foreach ($userGroups as $userGroup) {
+                        $groupOptions[(string) $userGroup->handle] = (string) $userGroup->name;
+                    }
+
+                    $group->node(MappingSchemaBuilder::MULTI_SELECT, [
+                        'handle'  => 'groups',
+                        'name'    => Craft::t('app', 'Groups'),
+                        'options' => $groupOptions,
+                        'extras'  => fn(MappingSchemaBuilder $builder)  => $builder
+                            ->lightswitch([
+                                'handle'       => 'groupsUpdate',
+                                'label'        => Craft::t('influx', 'Update existing users'),
+                                'instructions' => Craft::t('influx', 'Also apply the groups to users that already exist, not just newly-created ones.'),
+                            ])
+                            ->lightswitch([
+                                'handle'       => 'groupsRemove',
+                                'label'        => Craft::t('influx', 'Remove other groups'),
+                                'instructions' => Craft::t('influx', 'Remove any groups a synced user has that the node or the default doesn’t name. A value that names no group never removes any.'),
+                            ]),
                     ]);
                 }
             });

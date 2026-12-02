@@ -41,6 +41,15 @@ class LinkTest extends Unit
         $this->assertSame('abc', $link->matchValue(new RemoteItem(['meta' => ['remote_id' => 'abc']])));
     }
 
+    public function testMatchValueIsTrimmed(): void
+    {
+        $link = $this->link([
+            'match'    => ['attribute' => 'importId'],
+            'mappings' => ['importId' => ['node' => 'remote_id']],
+        ]);
+        $this->assertSame('abc', $link->matchValue(new RemoteItem(['remote_id' => ' abc '])));
+    }
+
     public function testMatchValueIsNullWhenSourceMissing(): void
     {
         $link = $this->link([

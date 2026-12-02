@@ -51,6 +51,7 @@ use GlueAgency\Influx\fields\Table;
 use GlueAgency\Influx\fields\Tags;
 use GlueAgency\Influx\fields\Time;
 use GlueAgency\Influx\fields\Users;
+use GlueAgency\Influx\integrations\solspace\calendar\EventField;
 use GlueAgency\Influx\schema\MappingSchema;
 use GlueAgency\Influx\schema\MappingSchemaBuilder;
 use GlueAgency\Influx\schema\SchemaBuilder;
@@ -122,6 +123,9 @@ class FieldsServiceTest extends Unit
             // Keyed by class STRING: html-field ships as its own package, which
             // a given install may not have at all.
             'richText' => ['craft\htmlfield\HtmlField', RichText::class],
+            // Third-party, keyed by class string too: the Calendar field this
+            // relation strategy covers doesn't exist without the plugin.
+            'calendarEvents' => ['Solspace\Calendar\FieldTypes\EventFieldType', EventField::class],
         ];
     }
 

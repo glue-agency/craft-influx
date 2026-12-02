@@ -264,47 +264,24 @@ class EventTarget extends AbstractElementTarget
     }
 
     /**
-     * The event identifiers, and only the three an `EventQuery` can actually
-     * resolve: `id`, plus `title` and `slug` off `elements_sites` (Calendar's
-     * events have titles and URIs, and its own editor always renders a slug
-     * field). `uri` is left out where {@see NativeAttributes::entryMatchable()}
-     * offers it, because a calendar's URI format is opt-in per site and empty by
-     * default — so unlike a section, the column is null on the common install
-     * rather than the exception, and the option would promise a lookup that
-     * matches nothing.
+     * The event identifiers an `EventQuery` can resolve, from the list an Event
+     * relation field offers too ({@see NativeAttributes::eventMatchable()}), with
+     * `title` gated on the calendar's own `hasTitleField` for the same reason
+     * {@see nativeFieldDefinitions()} gates the writable row.
      *
-     * `title` is gated on the calendar's own `hasTitleField` for the same reason
-     * {@see nativeFieldDefinitions()} gates the writable row: without it the title
-     * is a `titleFormat` render, so matching on one would key items to a value
-     * Calendar recomputes on every save. Unresolved criteria fall back to the
-     * base's `id`-only list — there's no calendar yet whose settings could gate
-     * anything, and offering the rest would be guessing (the call
-     * {@see EntryTarget::matchableNativeAttributes()} makes).
-     *
-     * Declared here rather than as a `NativeAttributes::eventMatchable()`. That
-     * class exists to state a list ONCE for the two surfaces that both want it —
-     * a relation field's "Match by" and a target — and a third-party element type
-     * has only the target: Influx has no relation strategy that resolves events,
-     * since Calendar's own field types aren't `BaseRelationField`s. Keeping it
-     * here also keeps `src/schema` free of any Calendar reference, so no core
-     * class can be the thing that reaches for a missing plugin.
+     * Unresolved criteria fall back to the base's `id`-only list — there's no
+     * calendar yet whose settings could gate anything, and offering the rest would
+     * be guessing (the call {@see EntryTarget::matchableNativeAttributes()} makes).
      */
     public function matchableNativeAttributes(Link $link): array
     {
         $calendar = $this->calendar($link);
-        $options = parent::matchableNativeAttributes($link);
 
         if (! $calendar) {
-            return $options;
+            return parent::matchableNativeAttributes($link);
         }
 
-        if ($calendar->hasTitleField) {
-            $options[] = ['value' => 'title', 'label' => Craft::t('app', 'Title') . ' (title)'];
-        }
-
-        $options[] = ['value' => 'slug', 'label' => Craft::t('app', 'Slug') . ' (slug)'];
-
-        return $options;
+        return NativeAttributes::eventMatchable((bool) $calendar->hasTitleField);
     }
 
     /**

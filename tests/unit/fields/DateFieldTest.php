@@ -55,6 +55,42 @@ class DateFieldTest extends Unit
         $this->assertSame(1719878400, $parsed->getTimestamp());
     }
 
+    public function testADateOnlyFormatReadsMidnight(): void
+    {
+        $parsed = Date::tryParse('2027-09-23', 'Y-m-d');
+
+        $this->assertSame('2027-09-23 00:00:00 UTC', $parsed?->format('Y-m-d H:i:s e'));
+    }
+
+    public function testAFormatThatResetsItselfIsLeftAsItIs(): void
+    {
+        $parsed = Date::tryParse('2027-09-23', '!Y-m-d');
+
+        $this->assertSame('2027-09-23 00:00:00', $parsed?->format('Y-m-d H:i:s'));
+    }
+
+    public function testIso8601ReadsTheValueAsWritten(): void
+    {
+        $this->assertSame('2027-09-23 10:00:00 +02:00', Date::tryParse('2027-09-23T10:00:00+02:00', 'c')?->format('Y-m-d H:i:s P'));
+        $this->assertSame('2027-09-23 00:00:00 +00:00', Date::tryParse('2027-09-23T00:00:00Z', 'c')?->format('Y-m-d H:i:s P'));
+    }
+
+    public function testIso8601ReadsFractionalSeconds(): void
+    {
+        $this->assertSame('2027-09-23 23:59:59 +00:00', Date::tryParse('2027-09-23T23:59:59.999999Z', 'c')?->format('Y-m-d H:i:s P'));
+        $this->assertSame('2027-09-23 00:00:00 +00:00', Date::tryParse('2027-09-23T00:00:00.000Z', 'c')?->format('Y-m-d H:i:s P'));
+    }
+
+    public function testRfc2822Parses(): void
+    {
+        $this->assertSame('2027-09-23 10:00:00 +02:00', Date::tryParse('Thu, 23 Sep 2027 10:00:00 +0200', 'r')?->format('Y-m-d H:i:s P'));
+    }
+
+    public function testIso8601RefusesADateWithoutATime(): void
+    {
+        $this->assertNull(Date::tryParse('2027-09-23', 'c'));
+    }
+
     public function testValueNotMatchingExplicitFormatThrows(): void
     {
         $this->expectException(MappingValueException::class);

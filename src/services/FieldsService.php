@@ -32,6 +32,7 @@ use GlueAgency\Influx\fields\Users;
 use GlueAgency\Influx\integrations\jalendport\preparse\PreparseField;
 use GlueAgency\Influx\integrations\nystudio107\seomatic\SeoSettingsField;
 use GlueAgency\Influx\integrations\presseddigital\linkit\LinkitField;
+use GlueAgency\Influx\integrations\solspace\calendar\EventField;
 use GlueAgency\Influx\integrations\verbb\tablemaker\TableMakerField;
 use GlueAgency\Influx\schema\MappingSchema;
 use GlueAgency\Influx\schema\MappingSchemaBuilder;
@@ -219,6 +220,7 @@ class FieldsService extends AbstractRegistry
             TableMakerField::class,
             LinkitField::class,
             SeoSettingsField::class,
+            EventField::class,
 
             // Craft 5 only. The registry files a strategy under the class STRING
             // its craftFieldClass() names and matches by walking a real field's

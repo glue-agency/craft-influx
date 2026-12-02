@@ -827,6 +827,90 @@ class FeedMeConverterTest extends Unit
         $this->assertArrayNotHasKey('unmapped', $link->mappings);
     }
 
+    public function testACalendarEventsRowKeepsItsMatch(): void
+    {
+        $link = $this->convert([
+            'fieldMapping' => [
+                'attendedEvents' => ['field' => 'Solspace\Calendar\FieldTypes\EventFieldType', 'node' => 'attendedEvents/id', 'options' => ['match' => 'slug']],
+            ],
+        ])->link;
+
+        $this->assertSame(['node' => 'attendedEvents.id', 'options' => ['match' => 'slug']], $link->mappings['attendedEvents']);
+    }
+
+    public function testACalendarEventsRowWithoutAMatchMatchesByTitleAsFeedMeDid(): void
+    {
+        // Feed Me's Calendar Events field falls back to `title`; Influx's relation
+        // strategies fall back to `id`, which would read every title as an id.
+        $link = $this->convert([
+            'fieldMapping' => [
+                'attendedEvents' => ['field' => '\Solspace\Calendar\FieldTypes\EventFieldType', 'node' => 'events', 'default' => ''],
+            ],
+        ])->link;
+
+        $this->assertSame(['node' => 'events', 'options' => ['match' => 'title']], $link->mappings['attendedEvents']);
+    }
+
+    public function testAUserGroupsRowKeepsItsNodeAndAppliesOnEveryUpdate(): void
+    {
+        // Feed Me assigns a user's groups on every save it makes, created or updated.
+        $conversion = $this->convertUsers(['attribute' => 'true', 'node' => 'user_groups', 'default' => '']);
+
+        $this->assertSame(['node' => 'user_groups', 'options' => ['groupsUpdate' => true]], $conversion->link->mappings['groups']);
+        $this->assertWarningMatching('/by handle only/', $conversion);
+    }
+
+    public function testRemoveFromExistingMakesTheGroupsAuthoritative(): void
+    {
+        $link = $this->convertUsers([
+            'attribute' => 'true',
+            'node'      => 'account/groups',
+            'default'   => '',
+            'options'   => ['removeFromExisting' => '1'],
+        ])->link;
+
+        $this->assertSame(
+            ['node' => 'account.groups', 'options' => ['groupsUpdate' => true, 'groupsRemove' => true]],
+            $link->mappings['groups'],
+        );
+    }
+
+    public function testDefaultGroupsBecomeTheRowsDefaultByHandle(): void
+    {
+        $conversion = $this->convertUsers(['attribute' => 'true', 'node' => 'usedefault', 'default' => ['1', '3']]);
+
+        $this->assertSame(
+            ['useDefault' => true, 'default' => ['members', 'staff'], 'options' => ['groupsUpdate' => true]],
+            $conversion->link->mappings['groups'],
+        );
+        $this->assertNoWarningMatching('/group/i', $conversion);
+    }
+
+    public function testDefaultGroupsBesideANodeApplyWhenTheFeedNamesNone(): void
+    {
+        // Feed Me's rule and Influx's: the default only fills in for an empty node.
+        $conversion = $this->convertUsers(['attribute' => 'true', 'node' => 'user_groups', 'default' => ['1']]);
+
+        $this->assertSame(
+            ['node' => 'user_groups', 'default' => ['members'], 'options' => ['groupsUpdate' => true]],
+            $conversion->link->mappings['groups'],
+        );
+    }
+
+    public function testAnUnknownDefaultGroupWarnsAndIsDropped(): void
+    {
+        $conversion = $this->convertUsers(['attribute' => 'true', 'node' => 'usedefault', 'default' => ['1', '8']]);
+
+        $this->assertSame(['useDefault' => true, 'default' => ['members'], 'options' => ['groupsUpdate' => true]], $conversion->link->mappings['groups']);
+        $this->assertWarningMatching('/User group id 8 no longer exists/', $conversion);
+    }
+
+    public function testAGroupsRowThatImportsNothingIsDropped(): void
+    {
+        $this->assertArrayNotHasKey('groups', $this->convertUsers(['attribute' => 'true', 'node' => 'noimport', 'default' => ['1']])->link->mappings);
+        $this->assertArrayNotHasKey('groups', $this->convertUsers(['attribute' => 'true', 'node' => 'usedefault', 'default' => ''])->link->mappings);
+    }
+
     public function testProcessingFlagsTranslate(): void
     {
         // Feed Me's whole vocabulary, each with a direct counterpart — including
@@ -1016,6 +1100,21 @@ class FeedMeConverterTest extends Unit
         return $this->converter($multiSite, $knownFields, $linkField)->convert($feed);
     }
 
+    /** A user feed whose only mapping is the given User Groups row. */
+    protected function convertUsers(array $groups): FeedMeConversion
+    {
+        return $this->convert([
+            'name'         => 'Members',
+            'elementType'  => 'craft\elements\User',
+            'elementGroup' => ['craft\elements\User' => ''],
+            'fieldMapping' => [
+                'email'  => ['attribute' => 'true', 'node' => 'email', 'default' => ''],
+                'groups' => $groups,
+            ],
+            'fieldUnique' => ['email' => 1],
+        ]);
+    }
+
     protected function converter(bool $multiSite, array $knownFields = [], bool $linkField = true): FeedMeConverter
     {
         return new class($multiSite, $knownFields, $linkField) extends FeedMeConverter {
@@ -1050,6 +1149,11 @@ class FeedMeConverterTest extends Unit
             protected function fieldExistsByHandle(string $handle): bool
             {
                 return in_array($handle, $this->knownFields, true);
+            }
+
+            protected function userGroupHandleById(int $id): ?string
+            {
+                return [1 => 'members', 3 => 'staff'][$id] ?? null;
             }
 
             protected function handleFromName(string $name): string

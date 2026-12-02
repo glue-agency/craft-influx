@@ -11,6 +11,7 @@ use craft\fields\Checkboxes;
 use craft\fields\Dropdown as CraftDropdownField;
 use craft\fields\MultiSelect;
 use craft\fields\RadioButtons;
+use GlueAgency\Influx\exceptions\IgnoredValueException;
 use GlueAgency\Influx\fields\Dropdown;
 use GlueAgency\Influx\models\FieldMapping;
 use GlueAgency\Influx\schema\SchemaBuilder;
@@ -28,10 +29,11 @@ use ReflectionClass;
  *   the feed's human-readable labels to stored option values, trimmed and
  *   case-insensitive; unmatched values pass through).
  *
- * Validating that the resulting value is part of the configured option set
- * is Craft's job, not the strategy's. Label lookups here go through a
- * {@see Dropdown::labelToValueMap()} override — the no-boot suite can't
- * build a real BaseOptionsField.
+ * A value none of the field's options carries is ignored
+ * ({@see IgnoredValueException}) rather than handed to Craft, which would refuse
+ * the save. Label lookups and the option list go through
+ * {@see Dropdown::labelToValueMap()} and {@see Dropdown::optionValues()}
+ * overrides — the no-boot suite can't build a real BaseOptionsField.
  */
 class DropdownTest extends Unit
 {
@@ -263,6 +265,105 @@ class DropdownTest extends Unit
      * A Dropdown whose option set is stubbed — the real one reads the Craft
      * field's configured options, which need a booted Craft.
      */
+    public function testAKnownValueIsWritten(): void
+    {
+        $context = $this->context(feed: ['cert' => 'Goud'], mapping: ['node' => 'cert']);
+
+        $this->assertSame('Goud', $this->optionsStrategy(['', 'Goud', 'Zilver'])->parse($context));
+    }
+
+    public function testAnUnknownValueIsIgnored(): void
+    {
+        $context = $this->context(feed: ['cert' => 'Niet van toepassing'], mapping: ['node' => 'cert']);
+
+        try {
+            $this->optionsStrategy(['', 'Goud', 'Zilver'])->parse($context);
+            $this->fail('An unknown option must be ignored.');
+        } catch (IgnoredValueException $e) {
+            $this->assertNull($e->remaining);
+            $this->assertSame("'Niet van toepassing' is not one of the field's options, so the field keeps its value.", $e->getMessage());
+        }
+    }
+
+    public function testAnUnknownLabelIsIgnored(): void
+    {
+        $context = $this->context(
+            feed: ['epc' => 'Onbekend'],
+            mapping: [
+                'node'    => 'epc',
+                'options' => ['match' => 'label'],
+            ],
+        );
+
+        $this->expectException(IgnoredValueException::class);
+        $this->optionsStrategy(['aPlus', 'a'])->parse($context);
+    }
+
+    public function testAMultiValueFieldKeepsTheValuesThatMatch(): void
+    {
+        $context = $this->context(feed: ['tags' => ['a', 'x', 'b', 'y']], mapping: ['node' => 'tags']);
+
+        try {
+            $this->optionsStrategy(['a', 'b'])->parse($context);
+            $this->fail('The unknown options must be ignored.');
+        } catch (IgnoredValueException $e) {
+            $this->assertSame(['a', 'b'], $e->remaining);
+            $this->assertSame("'x', 'y' left out: not one of the field's options.", $e->getMessage());
+        }
+    }
+
+    public function testAMultiValueFieldWithNothingKnownKeepsItsValue(): void
+    {
+        $context = $this->context(feed: ['tags' => ['x', 'y']], mapping: ['node' => 'tags']);
+
+        try {
+            $this->optionsStrategy(['a', 'b'])->parse($context);
+            $this->fail('The unknown options must be ignored.');
+        } catch (IgnoredValueException $e) {
+            $this->assertNull($e->remaining);
+            $this->assertSame("'x', 'y' are not one of the field's options, so the field keeps its value.", $e->getMessage());
+        }
+    }
+
+    public function testValuesAreComparedAsStrings(): void
+    {
+        $context = $this->context(feed: ['stars' => 3], mapping: ['node' => 'stars']);
+
+        $this->assertSame(3, $this->optionsStrategy(['1', '2', '3'])->parse($context));
+    }
+
+    public function testAFieldThatTakesAnyValueChecksNothing(): void
+    {
+        $context = $this->context(feed: ['cert' => 'Niet van toepassing'], mapping: ['node' => 'cert']);
+
+        $this->assertSame('Niet van toepassing', $this->optionsStrategy(null)->parse($context));
+    }
+
+    /**
+     * @param list<string>|null $values
+     */
+    private function optionsStrategy(?array $values): Dropdown
+    {
+        return new class($values) extends Dropdown {
+            public ?array $values = null;
+
+            public function __construct(?array $values)
+            {
+                $this->values = $values;
+            }
+
+            protected function labelToValueMap(FieldContext $context): array
+            {
+                return ['zeer energiezuinig (a+)' => 'aPlus'];
+            }
+
+            protected function optionValues(FieldContext $context): ?array
+            {
+                return $this->values;
+            }
+        };
+    }
+
     private function strategy(): Dropdown
     {
         return new class() extends Dropdown {

@@ -816,14 +816,15 @@ class Link extends Model
 
     /**
      * The unique key this item carries, read from the match attribute's
-     * mapped node. Deliberately no `default` fallback — a match value must
-     * come from the feed, or every item would match the same element.
+     * mapped node and {@see FieldMapping::trimmed()} like every other value.
+     * Deliberately no `default` fallback — a match value must come from the
+     * feed, or every item would match the same element.
      */
     public function matchValue(RemoteItem $item): mixed
     {
         $attr = $this->matchAttribute();
 
-        return $attr ? $this->getMappingCollection()->get($attr)?->rawValue($item) : null;
+        return $attr ? FieldMapping::trimmed($this->getMappingCollection()->get($attr)?->rawValue($item)) : null;
     }
 
     public function matchAttribute(): ?string

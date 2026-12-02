@@ -164,14 +164,17 @@ class FieldMapping
      * Note the deliberate semantic: an empty-string default resolves to null,
      * not '' (the old fetchSimpleValue let '' through; the target-side
      * resolveValue didn't — this rule standardizes on the latter).
+     *
+     * String values come back {@see trimmed()}, so a value that is only
+     * whitespace counts as empty and falls back to the default.
      */
     public function resolve(RemoteItem $item): mixed
     {
         if ($this->node !== null) {
-            $value = $item->get($this->node);
+            $value = static::trimmed($item->get($this->node));
 
             if ($value === null || $value === '') {
-                $value = $this->default;
+                $value = static::trimmed($this->default);
             }
 
             return ($value === null || $value === '') ? null : $value;
@@ -181,7 +184,28 @@ class FieldMapping
             return null;
         }
 
-        return ($this->default === null || $this->default === '') ? null : $this->default;
+        $default = static::trimmed($this->default);
+
+        return ($default === null || $default === '') ? null : $default;
+    }
+
+    /**
+     * A string without its surrounding whitespace, or a list with each of its
+     * strings trimmed; anything else as it is. Feed Me trims every value it reads,
+     * and a feed's stray spaces otherwise read as a change on every run against
+     * a field Craft trims on save (Plain Text), re-saving the element each time.
+     */
+    public static function trimmed(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return trim($value);
+        }
+
+        if (is_array($value) && array_is_list($value)) {
+            return array_map(static fn(mixed $entry): mixed => is_string($entry) ? trim($entry) : $entry, $value);
+        }
+
+        return $value;
     }
 
     /**
@@ -259,7 +283,7 @@ class FieldMapping
             return true;
         }
 
-        $raw = $this->rawValue($item);
+        $raw = static::trimmed($this->rawValue($item));
 
         return $raw === null || $raw === '';
     }
