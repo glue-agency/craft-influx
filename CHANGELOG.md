@@ -1,6 +1,8 @@
 # Release Notes for Influx
 
-## Unreleased
+## 1.0.0-rc.7 - 2026-12-02
+
+Seventh release candidate: a user's groups and Solspace Calendar's Event field map from the feed, and four changes that bring a sync closer to Feed Me's: trimmed values, an unknown option ignored rather than failing the save, the ISO 8601 and RFC 2822 date formats, and relations shared by all sites looked up across them. A migration moves a users link's group toggles into its default: run `craft up` and commit the project config it writes.
 
 ### Added
 - **Solspace Calendar's Event field maps as a relation.** It used to fall through to the fallback strategy, which wrote a feed's event references as element ids. The new strategy (`integrations/solspace/calendar/EventField`) matches an event by id, title (where one of the field's calendars shows a Title field) or slug, or by a custom field of the calendars the field's sources allow, offers an event picker as its default, and writes back to the matched event through the same sub-field card as the other relations. It doesn't create events: a Calendar event needs a start and end date a reference doesn't carry, and `Event::create()` would seed both with the current hour, so the row has no **Create when not found** toggle (`Relation::supportsCreating()`). Lookups turn Calendar's occurrence expansion off, as Calendar's own field does, so a recurring event is related and written back as itself rather than as an occurrence with its dates moved. The related events are compared as a set, since Calendar reads them back in its own order rather than the relation's; an ordered comparison would have re-saved every element with more than one event on every run. The strategy is filed under the field's class name and stays inert on a site without Calendar.
